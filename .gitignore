@@ -1,0 +1,32 @@
+# Frontend dependencies and build output
+node_modules/
+dist/
+coverage/
+.vite/
+
+# Java and Maven build output
+backend/target/
+*.class
+*.jar
+*.war
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.jks
+**/serviceAccountKey.json
+**/credentials.json
+secrets/
+
+# Local logs and generated reports
+*.log
+backend/report-exports/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
