@@ -1,0 +1,67 @@
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-smart_campus_db}"
+      MYSQL_USER: "${MYSQL_USER:-campus_app}"
+      MYSQL_PASSWORD: "${MYSQL_APP_PASSWORD:?Set MYSQL_APP_PASSWORD in backend/.env.oci}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in backend/.env.oci}"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ../schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    networks:
+      - campus
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: smart-campus-api:oci
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      DB_URL: "jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-smart_campus_db}?serverTimezone=UTC&useSSL=false"
+      DB_USERNAME: "${MYSQL_USER:-campus_app}"
+      DB_PASSWORD: "${MYSQL_APP_PASSWORD:?Set MYSQL_APP_PASSWORD in backend/.env.oci}"
+      FRONTEND_ORIGINS: "${FRONTEND_ORIGINS:?Set FRONTEND_ORIGINS in backend/.env.oci}"
+    expose:
+      - "8080"
+    networks:
+      - campus
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      API_DOMAIN: "${API_DOMAIN:?Set API_DOMAIN in backend/.env.oci}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile.oci.example:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - campus
+
+volumes:
+  mysql_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  campus:
+    driver: bridge

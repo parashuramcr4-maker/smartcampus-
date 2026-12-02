@@ -1,0 +1,10 @@
+target/
+.git/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+serviceAccountKey.json
+credentials.json

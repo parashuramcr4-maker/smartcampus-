@@ -136,6 +136,96 @@ The SQL scripts contain local sample records. Seeded user rows have login disabl
 - `DB_PASSWORD` is read from the environment by Spring Boot. Do not replace it with a literal password in `application.properties`.
 - Review staged files before committing with `git status` and `git diff --cached`.
 
+## Google deployment preparation
+
+The frontend is deployed to Firebase Hosting at [https://smart-campus-40b9a.web.app](https://smart-campus-40b9a.web.app). It was built with an empty `VITE_API_BASE_URL`, so it uses browser-local demo data and does not connect to Spring Boot or MySQL. No Cloud Run, Cloud SQL, Artifact Registry, or billing-enabled Google backend resources have been created.
+
+### Prepared files and production settings
+
+- `firebase.json` serves the Vite `dist` build and rewrites client-side routes to `index.html`.
+- `backend/Dockerfile` builds and verifies the Spring Boot API, then runs the jar as a non-root user on Cloud Run's `PORT`.
+- The MySQL Connector/J Cloud SQL socket factory dependency is available for a Cloud SQL MySQL connection. For Cloud Run, set `DB_URL` to `jdbc:mysql:///smart_campus_db?cloudSqlInstance=PROJECT_ID:REGION:INSTANCE_ID&socketFactory=com.google.cloud.sql.mysql.SocketFactory&cloudSqlRefreshStrategy=lazy`; set `DB_USERNAME` and `DB_PASSWORD` separately. Use a least-privilege application database user, not `root`. Give the Cloud Run service identity the Cloud SQL Client role and store the password in Secret Manager. The Cloud SQL Java Connector uses Application Default Credentials.
+- Set `FRONTEND_ORIGINS` to the exact Firebase Hosting origin(s), and set `VITE_API_BASE_URL` to the deployed Cloud Run URL **before** building the frontend. Vite embeds this value at build time; it is not read from the browser's runtime environment.
+- For the selected **free-only Firebase Hosting** option, leave `VITE_API_BASE_URL` empty. The hosted UI then uses its local browser demo storage; it will not connect to Spring Boot or MySQL.
+
+### Current Google no-cost limits and billing risks
+
+| Service | Current no-cost allowance | Important limitation |
+| --- | --- | --- |
+| Firebase Hosting | 10 GB stored and 10 GB/month data transfer | On the no-cost plan, deploying is blocked or the site is disabled after limits; upgrading to Blaze can charge for overages. |
+| Cloud Run | Request-based free tier: 2 million requests/month, 360,000 GB-seconds memory, 180,000 vCPU-seconds, and 1 GB/month North American outbound transfer | Requires an active Google Cloud billing account. Usage above free limits is billed on a paid account. Scale-to-zero helps, but does not guarantee a zero bill. |
+| Cloud Build | 2,500 build-minutes/month on `e2-standard-2` | Only that machine type is covered by the free allowance; additional usage can be billed. |
+| Artifact Registry | 0.5 GB of storage/month | Storage beyond the allowance and some data transfer can be billed. |
+| Cloud SQL for MySQL | No ongoing always-free MySQL instance | Google currently offers an optional 30-day Cloud SQL trial instance (8 vCPU, 64 GB RAM, 100 GB storage). It requires billing to be enabled; the instance stops after 30 days and is retained for a 90-day grace period. Public/cross-region data transfer and a final backup can incur charges. Trial instances have no SLA and are not recommended for production. |
+
+Cloud Run's free allowance is not a spending cap. Google's free-tier quotas are calculated per billing account; overages on a paid billing account are billed. Firebase Hosting can remain on its no-cost plan, but that does not supply the application's MySQL database. A persistent, production MySQL backend on Google therefore needs an explicitly approved billing/trial decision or a separately selected database host.
+
+### Future Google backend deployment
+
+The Firebase Hosting frontend deployment is complete. Deploying the backend to Cloud Run and connecting it to Cloud SQL remains a separate, optional step that requires explicit billing approval. Cloud Run's free allowance is not a spending cap, and Cloud SQL does not have a permanent always-free MySQL instance. No Cloud Run, Cloud SQL, or Artifact Registry resources have been created.
+
+## Oracle Cloud Always Free backend (prepared, not deployed)
+
+The files below prepare a self-managed backend and MySQL deployment on an Oracle Cloud Always Free VM. No OCI account or VM has been created. Always Free availability depends on region and capacity; Oracle may reclaim sufficiently idle compute. Signup requires card verification, and paid resources or a Pay As You Go upgrade can incur charges. Use only resources explicitly labeled **Always Free**. See [Oracle Always Free resource limits](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) and [Oracle Cloud Free Tier terms](https://www.oracle.com/cloud/free/).
+
+### Prepared OCI files
+
+- `backend/compose.oci.yaml` starts MySQL 8, the Spring Boot API, and Caddy for automatic HTTPS.
+- `backend/Caddyfile.oci.example` reverse-proxies HTTPS traffic to the API container.
+- `backend/oci.env.example` contains placeholders only; it has no credentials.
+- The Compose configuration imports the root `schema.sql` when initializing a new MySQL data volume. Existing volumes are not reinitialized.
+
+### Deploy from an Ubuntu ARM64 VM
+
+1. In OCI, create an **Always Free Eligible** Ampere A1 VM in your home region. Assign a public IP. Allow inbound SSH (`22`) only from your IP, and HTTP/HTTPS (`80`, `443`) for the Caddy proxy. Do not expose MySQL port `3306`. Configure DNS so the API domain points to the VM's public IP before starting Caddy.
+2. Connect to the VM and install Docker:
+
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y docker.io docker-compose-v2 git
+   sudo systemctl enable --now docker
+   sudo usermod -aG docker "$USER"
+   newgrp docker
+   ```
+
+3. Clone the public repository and prepare a private environment file:
+
+   ```bash
+   git clone https://github.com/parashuramcr4-maker/smartcampus-.git
+   cd smartcampus-
+   cp backend/oci.env.example backend/.env.oci
+   chmod 600 backend/.env.oci
+   nano backend/.env.oci
+   ```
+
+   Replace `API_DOMAIN` with the DNS name pointing to the VM. Set unique, strong values for both password variables; do not commit `backend/.env.oci`.
+
+4. Start the stack from the repository root:
+
+   ```bash
+   docker compose --env-file backend/.env.oci -f backend/compose.oci.yaml up -d --build
+   ```
+
+   MySQL data is stored in a named Docker volume. `docker compose down` preserves it; **do not** use `docker compose down -v` unless you intend to delete that volume and its database.
+
+5. Check the API and database through the HTTPS domain:
+
+   ```bash
+   curl -fsS https://api.your-domain.example/api/health
+   ```
+
+   A healthy response reports `"status":"UP"` and `"database":"UP"`. Replace the example hostname with the `API_DOMAIN` value from your env file. MySQL remains private on the Docker network.
+
+6. After the API health check passes, rebuild and redeploy the frontend from Windows PowerShell:
+
+   ```powershell
+   $env:VITE_API_BASE_URL = 'https://api.your-domain.example'
+   npm run build
+   npx --yes firebase-tools deploy --only hosting --project smart-campus-40b9a
+   ```
+
+   Use the same HTTPS API domain configured in OCI. Back up the database separately; the Docker volume protects against container replacement, not VM loss. This setup is intended for a demo and is not a managed or highly available production service.
+
 ## REST API
 
 All responses and request bodies use JSON. Campus records are returned as flat objects with an `id`, matching the current React `moduleApi` contract.
@@ -216,6 +306,9 @@ Passwords are stored as salted PBKDF2 hashes; only hashed, expiring bearer token
 .
 ├── src/                         React application and API client
 ├── backend/
+│   ├── compose.oci.yaml        OCI self-managed deployment
+│   ├── Caddyfile.oci.example   HTTPS reverse-proxy template
+│   ├── oci.env.example         Safe environment template
 │   ├── src/main/java/com/smartcampus/
 │   │   ├── controller/          REST endpoints
 │   │   ├── service/             Business logic

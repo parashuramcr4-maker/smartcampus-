@@ -25,6 +25,7 @@ secrets/
 # Local logs and generated reports
 *.log
 backend/report-exports/
+.firebase/
 
 # Operating system files
 .DS_Store
